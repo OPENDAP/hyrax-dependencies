@@ -20,7 +20,6 @@
 # but there are changes to how the packages are built.
 #
 # Major.Minor.Patch
-
 VERSION = 1.68.1
 
 # Uncomment this to include a site-specific set of Makefile lines
