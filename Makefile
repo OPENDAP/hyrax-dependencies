@@ -20,8 +20,7 @@
 # but there are changes to how the packages are built.
 #
 # Major.Minor.Patch
-
-VERSION = 1.68.0
+VERSION = 1.68.1
 
 # Uncomment this to include a site-specific set of Makefile lines
 # include site.mk
@@ -62,8 +61,6 @@ gdal=gdal-3.9.3
 # gdal > 3.9 requires. jhrg 9/3/26
 # gdal=gdal-3.13.3
 gdal_dist=$(gdal).tar.gz
-
-
 
 gridfields=gridfields-1.0.5
 gridfields_dist=$(gridfields).tar.gz
@@ -112,12 +109,36 @@ defaults = --disable-dependency-tracking --enable-silent-rules
 # On newer Xcode toolchains, CMake defaults to the host macOS point release.
 # If MACOSX_DEPLOYMENT_TARGET is supplied on Darwin, pass it through so the
 # CMake-built dependencies can match BES/libdap. Leave Linux and unset cases alone.
+#
+# GDAL_OSX_FLAGS: on macOS, GDAL's optional-library detection links whatever it
+# finds - Homebrew bottles via Homebrew's pkg-config (json-c, openssl, zstd,
+# webp, libgeotiff -> a second libproj, ...) and Anaconda libraries via
+# CONDA_PREFIX/CMake config files (expat). That makes the installed libgdal
+# depend on /opt/homebrew or anaconda, so the tarball won't work on another Mac.
+# CMAKE_IGNORE_PREFIX_PATH alone doesn't stop this (pkg-config reports
+# /opt/homebrew/opt/... and Cellar paths, not /opt/homebrew itself), so turn
+# off all external libraries and allow only ours (PROJ, jpeg, openjpeg) plus
+# libraries from the macOS SDK. GDAL uses its bundled copies of json-c, png,
+# tiff and geotiff. Any GDAL_USE_X=ON that isn't found fails configure.
 CMAKE_OSX_FLAGS =
+GDAL_OSX_FLAGS =
 ifeq ($(shell uname -s),Darwin)
+GDAL_OSX_FLAGS = "-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local" \
+	-DGDAL_USE_EXTERNAL_LIBS=OFF \
+	-DGDAL_USE_JPEG=ON \
+	-DGDAL_USE_ZLIB=ON \
+	-DGDAL_USE_CURL=ON \
+	-DGDAL_USE_ICONV=ON \
+	-DGDAL_USE_LIBXML2=ON
 ifneq ($(strip $(MACOSX_DEPLOYMENT_TARGET)),)
 CMAKE_OSX_FLAGS = -DCMAKE_OSX_DEPLOYMENT_TARGET=$(MACOSX_DEPLOYMENT_TARGET)
 endif
 endif
+
+# Number of parallel jobs for 'cmake --build'. A bare '--parallel' means an
+# unlimited 'make -j' with the Makefile generator, which can exhaust memory on
+# small CI runners. Override with 'make NPROC=n ...'.
+NPROC ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 deps_clean = $(deps:%=%-clean)
 deps_really_clean = $(deps:%=%-really-clean)
 
@@ -223,7 +244,7 @@ aws_cdk-configure-stamp:  $(aws_cdk_src)-stamp
 
 # We might want to use for development cmake --build . "--config Debug"
 aws_cdk-compile-stamp: aws_cdk-configure-stamp
-	(cd $(aws_cdk_src)/build && cmake --build . --config Debug --parallel)
+	(cd $(aws_cdk_src)/build && cmake --build . --config Debug --parallel $(NPROC))
 	echo timestamp > aws_cdk-compile-stamp
 
 # As above, cmake --install . "--config Debug"
@@ -353,8 +374,15 @@ openjpeg: openjpeg-install-stamp
 gdal_src=$(src)/$(gdal)
 gdal_prefix=$(prefix)/deps
 
+# GDAL 3.9.3 bundles libpng 1.6.37, whose pngpriv.h includes the classic Mac OS
+# header <fp.h> when TARGET_OS_MAC is defined. Newer macOS SDKs define
+# TARGET_OS_MAC via <stdlib.h>, so the bundled libpng fails to build with
+# "'fp.h' file not found". Drop that test; macOS has <math.h>. (Newer libpng
+# removed the <fp.h> include.) This is a no-op on Linux.
 $(gdal_src)-stamp:
 	tar -xzf downloads/$(gdal_dist) -C $(src)
+	sed -i.orig 's/defined(__SC__) || defined(TARGET_OS_MAC)/defined(__SC__)/' \
+		$(gdal_src)/frmts/png/libpng/pngpriv.h
 	echo timestamp > $(gdal_src)-stamp
 
 #	if ! test -d "$$proj_libdir"; then proj_libdir="$(proj_prefix)/lib"; export LDFLAGS="$$LDFLAGS -lproj"; fi ; \
@@ -398,11 +426,19 @@ $(gdal_src)-stamp:
 # $(prefix)/deps/include for jpeg.h in the first place. Sidestep it by giving
 # CMake a private directory that only symlinks the jpeg-6b headers (all named
 # j*.h, so this can't accidentally pick up hdfeos's proj.h/cproj.h).
-gdal-configure-stamp: $(gdal_src)-stamp
+#
+# TIFF/GeoTIFF: use GDAL's internal copies so GDAL never links an external
+# libgeotiff (which brings its own libproj) alongside $(proj_prefix)'s libproj.
+#
+# The old 'export CPPFLAGS=... -I/opt/homebrew/include' line was removed: CMake
+# ignores CPPFLAGS (it reads only CFLAGS/CXXFLAGS/LDFLAGS), so it had no effect.
+# PROJ's headers are found via CMAKE_PREFIX_PATH.
+#
+# The proj/jpeg/openjpeg prerequisites make 'make gdal' work on a clean tree.
+gdal-configure-stamp: $(gdal_src)-stamp proj-install-stamp jpeg-install-stamp openjpeg-install-stamp
 	mkdir -p $(CURDIR)/$(gdal_src)/build/jpeg-include
 	ln -sf $(jpeg_prefix)/include/j*.h $(CURDIR)/$(gdal_src)/build/jpeg-include/
 	(cd $(gdal_src) && \
-	export CPPFLAGS="$(CPPFLAGS) -I$(proj_prefix)/include -I/opt/homebrew/include"; \
 	export LDFLAGS="$$LDFLAGS -L$$prefix/deps/lib -Wl,-rpath -Wl,$$prefix/deps/lib \
 	    -L$$prefix/deps/proj/lib -Wl,-rpath -Wl,$$prefix/deps/proj/lib -lpthread -lm "; \
 	export proj_libdir="$(proj_prefix)/lib"; \
@@ -438,9 +474,12 @@ gdal-configure-stamp: $(gdal_src)-stamp
 	  -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON \
 	  -DJPEG_INCLUDE_DIR=$(CURDIR)/$(gdal_src)/build/jpeg-include \
 	  $(CMAKE_OSX_FLAGS) \
+	  $(GDAL_OSX_FLAGS) \
 	  -DBUILD_TESTING=OFF \
 	  -DBUILD_PYTHON_BINDINGS=OFF \
 	  -DGDAL_USE_OPENJPEG=ON \
+	  -DGDAL_USE_TIFF_INTERNAL=ON \
+	  -DGDAL_USE_GEOTIFF_INTERNAL=ON \
 	  -DGDAL_BUILD_OPTIONAL_DRIVERS=OFF \
 	  -DOGR_BUILD_OPTIONAL_DRIVERS=OFF \
 	  -DGDAL_ENABLE_DRIVER_GRIB=ON \
@@ -455,7 +494,7 @@ gdal-configure-stamp: $(gdal_src)-stamp
 	echo timestamp > gdal-configure-stamp
 
 gdal-compile-stamp: gdal-configure-stamp
-	(cd $(gdal_src) && cmake --build build --parallel 20)
+	(cd $(gdal_src) && cmake --build build --parallel $(NPROC))
 	echo timestamp > gdal-compile-stamp
 
 gdal-install-stamp: gdal-compile-stamp
@@ -490,7 +529,7 @@ $(proj_src)-stamp:
 proj-configure-stamp: $(proj_src)-stamp
 	mkdir -p $(proj_src)/build
 	(cd $(proj_src)/build \
-	 && cmake -DCMAKE_INSTALL_PREFIX=$(proj_prefix) -DCMAKE_C_FLAGS="-fPIC -O2" $(CMAKE_FLAGS) \
+	 && cmake -DCMAKE_INSTALL_PREFIX=$(proj_prefix) -DCMAKE_C_FLAGS="-fPIC -O2" $(CMAKE_OSX_FLAGS) $(CMAKE_FLAGS) \
         -DENABLE_TIFF:bool=OFF -DCMAKE_PREFIX_PATH=$(prefix)/deps ..)
 	echo timestamp > proj-configure-stamp
 
@@ -658,6 +697,7 @@ $(hdf5_src)-stamp:
 hdf5-configure-stamp:  $(hdf5_src)-stamp
 	(cd $(hdf5_src) && cmake -S . -B build \
 	  -DCMAKE_INSTALL_PREFIX=$(hdf5_prefix) \
+	  $(CMAKE_OSX_FLAGS) \
 	  -DBUILD_SHARED_LIBS=ON \
           -DHDF5_BUILD_HL_LIB=ON \
           -DHDF5_ENABLE_ZLIB_SUPPORT=ON \
@@ -675,7 +715,7 @@ hdf5-configure-stamp:  $(hdf5_src)-stamp
 	echo timestamp > hdf5-configure-stamp
 
 hdf5-compile-stamp: hdf5-configure-stamp
-	(cd $(hdf5_src) && cmake --build build --parallel)
+	(cd $(hdf5_src) && cmake --build build --parallel $(NPROC))
 	echo timestamp > hdf5-compile-stamp
 
 hdf5-install-stamp: hdf5-compile-stamp

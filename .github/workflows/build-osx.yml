@@ -3,8 +3,8 @@
 # machines, to ensure changes to repository are valid for dev machines.
 
 on:
-  # For now, run only on manually triggered builds (workflow_dispatch).
-  # Uncomment the "push" and "pull_request" to build on all non-draft PRs
+  # Builds run on manual dispatch, on pushes to master/main and *-test-deploy
+  # branches, and on non-draft PRs.
   workflow_dispatch:
   push:
     branches:
@@ -14,7 +14,7 @@ on:
       - '*-test-deploy'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    
+
 concurrency:
   # Cancel intermediate builds only on pull requests
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -26,6 +26,12 @@ jobs:
     if: (github.event_name == 'push') || (github.event.pull_request.draft == false) || (github.event_name == 'workflow_dispatch')
     name: Build on ${{ matrix.runs-on }}
     runs-on: ${{ matrix.runs-on }}
+    env:
+      # Minimum macOS the built libraries will load on. Without this, a macos-26
+      # runner produces libraries that need macOS 26. clang reads this for the
+      # autotools packages; the Makefile maps it to -DCMAKE_OSX_DEPLOYMENT_TARGET
+      # for the CMake packages.
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
     strategy:
       fail-fast: false
       matrix:
@@ -33,21 +39,20 @@ jobs:
           - macos-26
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - name: Install dependencies
+        # bison and jpeg are built by the Makefile, so are not installed here.
+        # Do not add Homebrew libraries that GDAL might link (e.g., libgeotiff,
+        # which brings Homebrew's libproj); the tarball must not depend on
+        # /opt/homebrew. autoconf/automake are kept in case a configure script
+        # needs regenerating.
         run: |
-          brew install bison \
-                       jpeg \
-                       cppunit \
-                       autoconf \
-                       automake \
-                       libgeotiff
+          brew install autoconf \
+                       automake
         shell: bash
       - name: Build hyrax-dependencies
         run: |
             export prefix=$HOME/install
-            make for-travis -j16
+            make for-travis -j$(sysctl -n hw.ncpu)
         shell: bash
         env:
           extra_targets: ""
@@ -58,8 +63,25 @@ jobs:
         run: ./travis/check-installed $EXPECTED_DEPS_COUNT
         shell: bash
         env:
-          # GDAL currently doesn't build on m-chip, ref #93
+          # All the deps in all-dependencies.txt, including gdal.
           EXPECTED_DEPS_COUNT: 12
+      - name: Check library linkage and deployment target
+        # Fail if any installed library links against Homebrew, since the
+        # tarball must work on machines without the same Homebrew bottles.
+        run: |
+          bad=0
+          while IFS= read -r -d '' lib; do
+            if otool -L "$lib" | tail -n +2 | grep -q '/opt/homebrew'; then
+              echo "::error::$lib links against Homebrew:"
+              otool -L "$lib" | grep '/opt/homebrew'
+              bad=1
+            fi
+          done < <(find "$HOME/install/deps" -name '*.dylib' -type f -print0)
+          for lib in "$HOME"/install/deps/lib/libgdal*.dylib; do
+            test -f "$lib" && { echo "$lib:"; vtool -show-build "$lib" | grep -E 'minos|sdk'; }
+          done
+          exit $bad
+        shell: bash
       - name: Generate tarball
         run: |
           mkdir -vp ${{ github.workspace }}/package
@@ -70,24 +92,23 @@ jobs:
         shell: bash
         env:
           TARBALL_NUMBERED: "${{ github.workspace }}/package/hyrax-dependencies-${{ matrix.runs-on }}-${{ github.run_number }}.tgz"
-          # Suffix the "latest" tarball with '-test-deploy' on *-test-deploy branches/PRs so it
-          # doesn't overwrite the real deploy artifact of the same name. Mirrors the branch/PR
+          # Suffix the "latest" tarball with '-test-deploy' on *-test-deploy branches so it
+          # doesn't overwrite the real deploy artifact of the same name. Mirrors the branch
           # check used by the "Deploy to s3" step below. jhrg 9/4/26
-          TARBALL_LATEST: "${{ github.workspace }}/package/hyrax-dependencies-${{ matrix.runs-on }}${{ 
-            ((github.event_name == 'push' && endsWith(github.ref_name, '-test-deploy')) || 
-             (github.event_name == 'pull_request' && endsWith(github.head_ref, '-test-deploy')) || 
-             (github.event_name == 'workflow_dispatch' && endsWith(github.ref_name, '-test-deploy'))) 
+          TARBALL_LATEST: "${{ github.workspace }}/package/hyrax-dependencies-${{ matrix.runs-on }}${{
+            ((github.event_name == 'push' && endsWith(github.ref_name, '-test-deploy')) ||
+             (github.event_name == 'workflow_dispatch' && endsWith(github.ref_name, '-test-deploy')))
             && '-test-deploy' || '' }}.tgz"
       - name: Deploy to s3
         # Upload release builds from main/master and test builds from branches
-        # whose names end in "-test-deploy". For pull_request events, the
-        # source branch is github.head_ref; for push/workflow_dispatch, it is
-        # github.ref_name. It's key to get the event_name and ref_name right here. jhrg 5/15/26
+        # whose names end in "-test-deploy". Only push and workflow_dispatch
+        # events deploy: a push to a *-test-deploy branch with an open PR also
+        # fires a pull_request event, and deploying from both would upload twice
+        # and race on the "latest" tarball. (Fork PRs also lack the AWS secrets.)
         if: >-
           ${{
             (github.event_name == 'push' &&
               (github.ref_name == 'master' || github.ref_name == 'main' || endsWith(github.ref_name, '-test-deploy'))) ||
-            (github.event_name == 'pull_request' && endsWith(github.head_ref, '-test-deploy')) ||
             (github.event_name == 'workflow_dispatch' && endsWith(github.ref_name, '-test-deploy')) }}
         run: |
           aws s3 cp --recursive ${{ github.workspace }}/package s3://opendap.github.actions.build
