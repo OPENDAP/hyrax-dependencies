@@ -21,7 +21,7 @@
 #
 # Major.Minor.Patch
 
-VERSION = 1.68.0
+VERSION = 1.69.0
 
 # Uncomment this to include a site-specific set of Makefile lines
 # include site.mk
