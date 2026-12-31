@@ -34,7 +34,7 @@ addons:
       - uuid-dev
       - libxml2-dev
       - libcurl4-openssl-dev
-      - libcurl4
+      # not needed. jhrg 12/31/26 - libcurl4
       - libcppunit-dev
       - libicu-dev
       - libsqlite3-dev
@@ -53,11 +53,11 @@ env:
 jobs:
   include:
   - stage: build
-    name: "ubuntu-focal"
+    name: "ubuntu-noble"
     script:
-      - echo "# ubuntu-focal - Expecting to build and install $EXPECTED_DEPS_COUNT dependencies." >&2
+      - echo "# ubuntu-noble - Expecting to build and install $EXPECTED_DEPS_COUNT dependencies." >&2
       - export prefix=$HOME/install
-      - echo "# ubuntu-focal - prefix '$prefix'" >&2
+      - echo "# ubuntu-noble - prefix '$prefix'" >&2
       - make -j16 for-travis
       - make list-built
       - export ARTIFACT=ubuntu
@@ -108,12 +108,16 @@ jobs:
 
 deploy:
   - provider: s3
+    # Use dpl v2. dpl v1 (the default) fails with the newer Ruby on noble
+    # images (e.g., "undefined method 'exists?' for File:Class"). jhrg 12/31/26
+    edge: true
     access_key_id: $AWS_ACCESS_KEY_ID
     secret_access_key: $AWS_SECRET_ACCESS_KEY
     bucket: opendap.travis.build
     local_dir: $TRAVIS_BUILD_DIR/package
-    # The documentation says we don't need 'skip_cleanup', but as of 1/12/22, we do. jhrg
-    skip_cleanup: true
+    # dpl v2 replaces 'skip_cleanup: true' with 'cleanup: false'. Keep the build
+    # products in the working tree so the package/ dir is still there to upload.
+    cleanup: false
     on:
       all_branches: true
       # Was "branch: master". Now supports the *-test-deploy feature and also
