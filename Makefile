@@ -20,7 +20,8 @@
 # but there are changes to how the packages are built.
 #
 # Major.Minor.Patch
-VERSION = 1.68.1
+
+VERSION = 1.70
 
 # Uncomment this to include a site-specific set of Makefile lines
 # include site.mk
@@ -701,9 +702,8 @@ hdf5-configure-stamp:  $(hdf5_src)-stamp
 	  -DBUILD_SHARED_LIBS=ON \
           -DHDF5_BUILD_HL_LIB=ON \
           -DHDF5_ENABLE_ZLIB_SUPPORT=ON \
+          -DHDF5_USE_ZLIB_NG=ON \
           -DZLIB_USE_EXTERNAL=ON\
-          -DZLIB_USE_LOCALCONTENT=OFF\
-          -DZLIB_TGZ_NAME=zlib-1.3.1.tar.gz\
           -DHDF5_ALLOW_EXTERNAL_SUPPORT=TGZ\
           -DHDF5_ENABLE_SZIP_SUPPORT=OFF \
           -DHDF5_BUILD_CPP_LIB=OFF \
