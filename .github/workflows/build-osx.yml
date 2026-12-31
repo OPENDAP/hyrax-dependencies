@@ -11,7 +11,9 @@ on:
       - master
       - main
       # Do not use a regex here but use a glob pattern instead. jhrg 5/15/26
-      - '*-test-deploy'
+      # Use '**' since '*' does not match '/', so '*-test-deploy' would skip
+      # branches like 'jhrg/HYRAX-2229-test-deploy'. jhrg 12/31/26
+      - '**-test-deploy'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
