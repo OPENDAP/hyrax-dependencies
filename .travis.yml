@@ -6,7 +6,7 @@
 # build since C++-11 is not part of C6 by default. We're leaving STARE out of the Debian
 # package build for now as well. jhrg 10/28/19
 
-dist: focal
+dist: noble # focal This update is need for compatibility with the other Travis build. jhrg 12/31/26
 
 vm:
   size: 2x-large        # options: large, x-large, 2x-large. These are EC2 instances. Default is 'medium'
